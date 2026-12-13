@@ -268,7 +268,7 @@ Core Web Vitals use Google's free **PageSpeed Insights API**. No billing is requ
 
 | Tab | What it shows |
 |---|---|
-| **Dashboard** | SEO score, Health score, AI discoverability score, score by category, issue counts, top issues, status codes, indexability, Core Web Vitals, trend sparklines |
+| **Dashboard** | Visual report: audit summary, score gauges (SEO, Health, AI), crawled-pages breakdown, error distribution donut, Core Web Vitals bars, score by category, on-page SEO analysis cards, What's new, Top issues, status codes, indexability and score history chart |
 | **All Issues** | One row per issue type: severity, URLs affected, change since the last audit, how to fix |
 | **Issues** | One row per issue per URL, with details (filterable) |
 | **Pages** | Page explorer: 45+ SEO columns for every crawled URL |
@@ -291,6 +291,21 @@ Core Web Vitals use Google's free **PageSpeed Insights API**. No billing is requ
 | **Crawl Log** | Every crawled URL, with time, status, response time and notes |
 | **History** | One row per audit (scores and counts) |
 | **Changes** | New and resolved issues, changed content, titles and status codes since the previous audit |
+
+### The visual Dashboard
+
+After each audit the **Dashboard** tab is rebuilt as a visual report:
+
+- **Audit summary:** website, page limit, pages audited, status and audit date.
+- **Score cards:** ring gauges for the SEO score (with grade), Health score and AI discoverability score. Each is coloured green, orange or red.
+- **Crawled pages:** a stacked colour bar and counts of healthy, critical (errors), warning-only and notice-only pages.
+- **Error distribution:** a donut chart of URLs with and without errors.
+- **Core Web Vitals:** LCP, INP, CLS, FCP, TTFB, Speed Index and Total Blocking Time. Each is shown on a green/yellow/red scale with a marker at your value.
+- **Score by category:** a bar and score for Technical, On-page, Content, Links, Images, Schema, Performance, Social and AI.
+- **On-page SEO analysis:** nine cards (Title tags, Meta description, Heading structure, Images, Links, Content, Crawl & indexing, Social tags, Structured data). Each card shows coloured counts: green = none, red = error, yellow = warning, blue = notice.
+- **What's new:** issues that changed since the previous audit, with URLs now, change, new and fixed URLs.
+- **Top issues:** the 15 most important issues, with how to fix each.
+- **Status codes**, **Indexability** and a **Score history** line chart.
 
 **Severity levels:**
 
@@ -331,8 +346,9 @@ To make the SEO score stricter or more lenient, edit `SEO_WEIGHTS_` near the end
 | **Remove data (start fresh for a new website)** | Deletes all audit result tabs and hidden data tabs, empties the Dashboard and Crawl Log, and clears **only the Start URL** in Settings. Other settings, Issue Rules, Custom Rules and the URL List are kept. |
 | **Inspect URL** | Fills the URL Details tab for the URL in B1 |
 | **Test JavaScript renderer on Start URL** | Checks your rendering setup |
-| **Export → Issues by type** | Creates a new Google Sheet with an All Issues tab plus **one tab per issue**, and an **Excel (.xlsx)** copy, in Google Drive → *SEO Audit Exports* |
-| **Export → Issues / Pages / All report sheets** | CSV files in Google Drive → *SEO Audit Exports* |
+| **Export / download → Dashboard report** | Creates a styled report as a **Google Doc**, plus **Microsoft Word (.docx)** and **PDF** copies, in Google Drive → *SEO Audit Exports* |
+| **Export / download → Issues by type** | Creates a new Google Sheet with an All Issues tab plus **one tab per issue**, and an **Excel (.xlsx)** copy, in Google Drive → *SEO Audit Exports* |
+| **Export / download → Issues / Pages / All report sheets** | CSV files in Google Drive → *SEO Audit Exports* |
 | **Schedule → Run daily / weekly / Turn off** | Always-on audits (see below) |
 
 ---
@@ -404,9 +420,24 @@ Custom rule results appear in **All Issues** and **Issues** under the category *
 
 ## Exporting results
 
-- **Issues by type:** choose **SEO Audit → Export → Issues by type (one tab per issue) → Google Sheet + Excel**. A popup gives links to the new Google Sheet and the `.xlsx` file.
+- **Dashboard report (Google Doc, Word, PDF):** choose **SEO Audit → Export / download → Dashboard report → Google Doc + Word + PDF**. It takes up to a minute, then a popup gives three links. The report contains:
+  - a cover with the audit summary
+  - score cards with gauge charts
+  - a written summary
+  - crawled pages and error distribution
+  - Core Web Vitals with ratings
+  - score by category
+  - on-page SEO analysis tables
+  - What's new
+  - top issues with how to fix them
+  - a numbered action plan
+  - status codes and indexability
+  - an AI discoverability breakdown
+  - score history
+  - how the scores are calculated
+- **Issues by type:** choose **SEO Audit → Export / download → Issues by type (one tab per issue) → Google Sheet + Excel**. A popup gives links to the new Google Sheet and the `.xlsx` file.
   - The tab links work in Google Sheets. In Excel, use the tab bar.
-- **CSV:** choose **Export → Issues**, **Pages** or **All report sheets**.
+- **CSV:** choose **Export / download → Issues**, **Pages** or **All report sheets**.
 - All exports are saved in **Google Drive → SEO Audit Exports**.
 - You can also download any tab with **File → Download**.
 

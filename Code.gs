@@ -96,7 +96,8 @@ function onOpen() {
     .addItem('Inspect URL (URL Details sheet)', 'showUrlDetails')
     .addItem('Test JavaScript renderer on Start URL', 'testRenderer')
     .addSeparator()
-    .addSubMenu(ui.createMenu('Export (CSV to Google Drive)')
+    .addSubMenu(ui.createMenu('Export / download')
+      .addItem('Dashboard report → Google Doc + Word + PDF', 'exportDashboardReport')
       .addItem('Issues by type (one tab per issue) → Google Sheet + Excel', 'exportIssuesByType')
       .addItem('Issues', 'exportIssuesCsv')
       .addItem('Pages', 'exportPagesCsv')
@@ -318,7 +319,10 @@ function removeData() {
       SH.structure, SH.opportunities, SH.history, SH.changes].concat(Object.keys(SH).map(k => SH[k]).filter(n => n.charAt(0) === '_'));
     del.forEach(name => { const sh = ss.getSheetByName(name); if (sh) ss.deleteSheet(sh); });
     // Dashboard and Crawl Log stay as tabs but are emptied
-    [SH.dashboard, SH.log].forEach(name => { const sh = ss.getSheetByName(name); if (sh) { if (sh.getFilter()) sh.getFilter().remove(); sh.setConditionalFormatRules([]); sh.clear(); } });
+    const dsh = ss.getSheetByName(SH.dashboard);
+    if (dsh) resetDashboard_(dsh);
+    const lsh = ss.getSheetByName(SH.log);
+    if (lsh) { if (lsh.getFilter()) lsh.getFilter().remove(); lsh.clear(); }
     const det = ss.getSheetByName(SH.details);
     if (det) det.clear();
     setupDetails_();
@@ -2573,12 +2577,13 @@ function phaseAnalyze_(st, cfg) {
   });
 
   /* ---------- Core Web Vitals (PageSpeed) ---------- */
-  const psiRows = [];
+  const psiRows = [], psiRaw = [];
   readRows_(SH._psi, false).forEach(r => {
     let m = {};
     try { m = JSON.parse(r[2]); } catch (e) { m = { error: 'parse error' }; }
     const u = r[0], s = r[1];
     if (m.error) { psiRows.push([u, s, 'Error: ' + m.error]); return; }
+    psiRaw.push({ u: u, s: s, m: m });
     const tag = s + (m.f_cat ? ', field data' : ', lab data');
     const lcp = m.f_lcp !== '' && m.f_lcp != null ? m.f_lcp : m.lcp;
     const cls = m.f_cls !== '' && m.f_cls != null ? m.f_cls : m.cls;
@@ -2748,7 +2753,9 @@ function phaseAnalyze_(st, cfg) {
   if (!hs.getRange(1, 11).getValue()) hs.getRange(1, 11).setValue('SEO score').setFontWeight('bold').setBackground('#1a73e8').setFontColor('#ffffff');
   hs.appendRow([st.runId, start, crawledUrls, indexable.length, st.health, ai.score, sevCount.Error, sevCount.Warning, sevCount.Notice, nErrPages, seo.score]);
 
-  writeDashboard_(st, cfg, { pages: pages, indexable: indexable, htmlOk: htmlOk, final: final, sevCount: sevCount, nErrPages: nErrPages, ai: ai, seo: seo, psiRows: psiRows, changes: changes, hasPrev: hasPrev, prevCounts: prevCounts });
+  const dash = buildDashData_(st, cfg, { pages: pages, indexable: indexable, htmlOk: htmlOk, final: final, sevCount: sevCount, nErrPages: nErrPages, ai: ai, seo: seo, psiRaw: psiRaw, hasPrev: hasPrev, prevIssues: prevIssues, curKeys: curKeys, byUrl: byUrl, sitemapsInfo: sitemapsInfo });
+  siteSet_('dash', dash);
+  writeDashboard_(dash);
 
   // save this crawl for the next comparison
   writeTable_(SH._prevIssues, ['id', 'url', 'detail'], final.filter(f => f.id !== 'content_changed').map(f => [f.id, f.url, f.detail]));
@@ -2885,65 +2892,6 @@ function writeOpportunities_(indexable, content, links) {
     }
   }
   writeTable_(SH.opportunities, ['Page to link to', 'Keyword (from its H1/title)', 'Page that mentions it but does not link', 'Context'], rows, { widths: [340, 220, 340, 520] });
-}
-
-function writeDashboard_(st, cfg, d) {
-  const sh = ensureSheet_(SH.dashboard);
-  sh.clear();
-  sh.getRange('A1').setValue('SEO Audit status: Finished ' + st.runId);
-  const L = [];
-  const row = (a, b, c, e) => L.push([a === undefined ? '' : a, b === undefined ? '' : b, c === undefined ? '' : c, e === undefined ? '' : e]);
-  row('WEBSITE SEO AUDIT', st.startUrl); row('Crawl date', st.runId); row('', '');
-  row('SEO score', d.seo.score + ' / 100', 'Grade ' + d.seo.grade + ' — average page score, weighted by issue severity');
-  row('Health score', st.health + ' / 100', '% of crawled URLs without errors'); row('AI discoverability score', d.ai.score + ' / 100', 'See AI Bots sheet');
-  row('URLs crawled', d.pages.length); row('HTML pages (200)', d.htmlOk.length); row('Indexable pages', d.indexable.length);
-  row('Pages rendered with JavaScript', st.rendered || 0, cfg.jsMode === 'off' ? 'Rendering is Off' : 'Mode: ' + cfg.jsMode);
-  row('Errors', d.sevCount.Error, 'URLs with errors: ' + d.nErrPages); row('Warnings', d.sevCount.Warning); row('Notices', d.sevCount.Notice);
-  row('', '');
-  row('SCORE BY CATEGORY', 'Score', 'URLs with errors', 'URLs with warnings');
-  d.seo.cats.forEach(c => row(c[0], c[1] + ' / 100', c[2], c[3]));
-  row('', '');
-  row('ISSUES BY CATEGORY', 'Errors', 'Warnings', 'Notices');
-  const cats = {};
-  d.final.forEach(f => { const c = cats[f.cat] = cats[f.cat] || { Error: 0, Warning: 0, Notice: 0 }; c[f.sev]++; });
-  Object.keys(cats).forEach(c => row(c, cats[c].Error, cats[c].Warning, cats[c].Notice));
-  row('', '');
-  row('TOP ISSUES', 'Severity', 'URLs', 'Category');
-  const top = {};
-  d.final.forEach(f => { const t = top[f.id] = top[f.id] || { f: f, u: {} }; t.u[f.url] = 1; });
-  Object.keys(top).map(k => top[k]).sort((a, b) => (SEV_RANK_[a.f.sev] - SEV_RANK_[b.f.sev]) || Object.keys(b.u).length - Object.keys(a.u).length).slice(0, 15)
-    .forEach(t => row(t.f.name, t.f.sev, Object.keys(t.u).length, t.f.cat));
-  row('', '');
-  row('STATUS CODES', 'URLs');
-  const sc = {};
-  d.pages.forEach(p => { const k = p.st === '' ? 'Blocked by robots.txt' : p.st === 0 ? 'Failed' : String(p.st).charAt(0) + 'XX (' + p.st + ')'; sc[k] = (sc[k] || 0) + 1; });
-  Object.keys(sc).sort().forEach(k => row(k, sc[k]));
-  row('', '');
-  row('INDEXABILITY', 'URLs');
-  const ix = {};
-  d.pages.forEach(p => ix[p.reason] = (ix[p.reason] || 0) + 1);
-  Object.keys(ix).forEach(k => row(k, ix[k]));
-  if (d.psiRows.length) {
-    row('', ''); row('CORE WEB VITALS (PageSpeed)', 'Score', 'LCP field / lab', 'INP field');
-    d.psiRows.slice(0, 10).forEach(r => row(r[0] + ' (' + r[1] + ')', r[2], (r[4] || '-') + ' / ' + (r[3] || '-'), r[5] || '-'));
-  }
-  if (st.notes && st.notes.length) { row('', ''); row('NOTES'); st.notes.slice(-10).forEach(n => row(n)); }
-  sh.getRange(3, 1, L.length, 4).setValues(L.map(r => r.map(safeCell_)));
-  sh.getRange('A1').setFontStyle('italic').setFontColor('#5f6368');
-  sh.getRange('A3:B3').setFontSize(16).setFontWeight('bold');
-  sh.getRange('A6:B8').setFontSize(14).setFontWeight('bold');
-  L.forEach((r, i) => { if (/^[A-Z][A-Z ()/]+$/.test(r[0]) && r[0].length > 4) sh.getRange(i + 3, 1, 1, 4).setFontWeight('bold').setBackground('#e8f0fe'); });
-  const col = v => v >= 80 ? '#ceead6' : v >= 50 ? '#fce8b2' : '#f4c7c3';
-  sh.getRange('B6').setBackground(col(d.seo.score));
-  sh.getRange('B7').setBackground(col(st.health));
-  sh.getRange('B8').setBackground(col(d.ai.score));
-  L.forEach((r, i) => { if (/ \/ 100$/.test(String(r[1])) && i > 5) sh.getRange(i + 3, 2).setBackground(col(parseInt(r[1], 10))); });
-  sh.getRange('E6').setValue('SEO score trend');
-  sh.getRange('F6').setFormula('=IFERROR(SPARKLINE(\'' + SH.history + '\'!K2:K,{"charttype","line";"ymin",0;"ymax",100}),"")');
-  sh.getRange('E7').setValue('Health trend');
-  sh.getRange('F7').setFormula('=IFERROR(SPARKLINE(\'' + SH.history + '\'!E2:E,{"charttype","line";"ymin",0;"ymax",100}),"")');
-  sh.setColumnWidth(1, 380); sh.setColumnWidth(2, 160); sh.setColumnWidth(3, 260); sh.setColumnWidth(4, 160); sh.setColumnWidth(6, 200);
-  ss_().setActiveSheet(sh);
 }
 
 /**
@@ -3198,3 +3146,781 @@ function sendScheduledEmail_(st, cfg) {
     '<p><a href="' + ss_().getUrl() + '">Open the full report</a></p></div>';
   MailApp.sendEmail({ to: cfg.alertEmail, subject: 'SEO audit ' + hostOf_(st.startUrl) + ': SEO score ' + st.seoScore + '/100, ' + newIssues + ' new issues', htmlBody: html });
 }
+
+
+/* ===================================================== VISUAL DASHBOARD === */
+
+const DB_ = {
+  bg: '#f1f3f4', card: '#ffffff', border: '#dadce0', text: '#202124', sub: '#5f6368', blue: '#1a73e8',
+  green: '#34a853', lgreen: '#7cb342', yellow: '#f9ab00', orange: '#fa7b17', red: '#ea4335', grey: '#e8eaed', purple: '#a142f4',
+  sev: { Error: '#ea4335', Warning: '#f9ab00', Notice: '#4285f4' },
+  sevBg: { Error: '#fce8e6', Warning: '#fef7e0', Notice: '#e8f0fe' }
+};
+const DB_CARDS_ = [2, 7, 12];          // first column of the three card columns (4 columns wide each)
+SH._dash = '_Dash';
+
+function scoreColor_(v) { return v >= 90 ? '#1e8e3e' : v >= 80 ? '#34a853' : v >= 70 ? '#9aa000' : v >= 50 ? '#fa7b17' : '#ea4335'; }
+function scoreLabel_(v) { return v >= 90 ? 'Excellent' : v >= 80 ? 'Good' : v >= 70 ? 'Fair' : v >= 50 ? 'Needs work' : 'Poor'; }
+
+// Core Web Vitals: [key, label, good, poor, formatter]
+const CWV_DEFS_ = [
+  ['lcp', 'Largest Contentful Paint (LCP)', 2500, 4000, v => (Math.round(v / 100) / 10) + ' s'],
+  ['inp', 'Interaction to Next Paint (INP)', 200, 500, v => Math.round(v) + ' ms'],
+  ['cls', 'Cumulative Layout Shift (CLS)', 0.1, 0.25, v => Math.round(v * 1000) / 1000],
+  ['fcp', 'First Contentful Paint (FCP)', 1800, 3000, v => (Math.round(v / 100) / 10) + ' s'],
+  ['ttfb', 'Time to First Byte (TTFB)', 800, 1800, v => Math.round(v) + ' ms'],
+  ['si', 'Speed Index', 3400, 5800, v => (Math.round(v / 100) / 10) + ' s'],
+  ['tbt', 'Total Blocking Time', 200, 600, v => Math.round(v) + ' ms']
+];
+function cwvRating_(v, good, poor) { return v === '' || v == null ? '' : v <= good ? 'Great' : v <= poor ? 'Needs improvement' : 'Poor'; }
+function ratingColor_(r) { return r === 'Great' ? DB_.green : r === 'Needs improvement' ? DB_.yellow : r === 'Poor' ? DB_.red : DB_.sub; }
+
+// On-page analysis cards: [title, [[label, issueId], ...]]
+const ONPAGE_CARDS_ = [
+  ['Title tags', [['Missing', 'title_missing'], ['Empty', 'title_empty'], ['Too short', 'title_short'], ['Too long', 'title_long'], ['Multiple', 'title_multiple'], ['Duplicate', 'title_duplicate'], ['Same as H1', '#sameAsH1']]],
+  ['Meta description', [['Missing', 'desc_missing'], ['Empty', 'desc_empty'], ['Too short', 'desc_short'], ['Too long', 'desc_long'], ['Multiple', 'desc_multiple'], ['Duplicate', 'desc_duplicate']]],
+  ['Heading structure', [['Missing H1', 'h1_missing'], ['Multiple H1', 'h1_multiple'], ['Empty H1', 'h1_empty'], ['Duplicate H1', 'h1_duplicate'], ['Skipped levels', 'heading_skip'], ['First heading not H1', 'heading_order']]],
+  ['Images', [['Broken', 'img_broken'], ['Missing alt', 'img_alt_missing'], ['Empty alt', 'img_alt_empty'], ['Large file', 'img_large'], ['No width/height', 'img_no_dims'], ['Not WebP/AVIF', 'img_legacy_format']]],
+  ['Links', [['Broken internal links', 'link_broken'], ['Links to redirects', 'link_redirect'], ['Nofollow internal', 'link_nofollow_internal'], ['Empty anchor text', 'anchor_empty'], ['Orphan pages', 'orphan_page'], ['Broken external links', 'ext_broken']]],
+  ['Content', [['Thin content', 'thin_content'], ['Empty pages', 'empty_page'], ['Duplicate content', 'duplicate_content'], ['Near-duplicates', 'near_duplicate'], ['Placeholder text', 'placeholder_content'], ['Depends on JavaScript', 'js_dependent']]],
+  ['Crawl & indexing', [['4XX pages', 'broken_4xx'], ['5XX pages', 'broken_5xx'], ['Redirect chains', 'redirect_chain'], ['Noindex pages', 'noindex'], ['Missing canonical', 'canonical_missing'], ['Blocked by robots.txt', 'blocked_robots']]],
+  ['Social tags', [['Open Graph missing', 'og_missing'], ['og:image missing', 'og_image_missing'], ['og:image broken', 'og_image_broken'], ['og:url ≠ canonical', 'og_url_mismatch'], ['Twitter card missing', 'twitter_missing'], ['Duplicate social text', 'social_duplicate']]],
+  ['Structured data', [['No schema', 'schema_missing'], ['Invalid JSON-LD', 'schema_json_invalid'], ['Missing required', 'schema_missing_required'], ['Invalid values', 'schema_bad_value'], ['Duplicate schema', 'schema_duplicate'], ['Suggested schema', 'schema_coverage']]]
+];
+
+/* ---------------------------------------------------------- data ---- */
+
+function buildDashData_(st, cfg, d) {
+  const urlsBy = {}, sevOf = {}, nameOf = {}, catOf = {}, fixOf = {};
+  d.final.forEach(f => { (urlsBy[f.id] = urlsBy[f.id] || {})[f.url] = 1; sevOf[f.id] = f.sev; nameOf[f.id] = f.name; catOf[f.id] = f.cat; fixOf[f.id] = f.fix; });
+  const cnt = id => Object.keys(urlsBy[id] || {}).length;
+  const counts = {};
+  Object.keys(urlsBy).forEach(id => counts[id] = cnt(id));
+  const errU = {}, warnU = {}, noteU = {};
+  d.final.forEach(f => { if (d.byUrl[f.url]) (f.sev === 'Error' ? errU : f.sev === 'Warning' ? warnU : noteU)[f.url] = 1; });
+  const split = { healthy: 0, critical: 0, warnings: 0, notices: 0 };
+  d.pages.forEach(p => { if (errU[p.u]) split.critical++; else if (warnU[p.u]) split.warnings++; else if (noteU[p.u]) split.notices++; else split.healthy++; });
+  const sameAsH1 = d.htmlOk.filter(p => p.indexable && p.title && p.h1 && p.h1[0] && p.title.trim().toLowerCase() === String(p.h1[0]).trim().toLowerCase()).length;
+  const status = {};
+  d.pages.forEach(p => { const k = p.st === '' ? 'Blocked' : p.st === 0 ? 'Failed' : String(p.st).charAt(0) + 'XX'; status[k] = (status[k] || 0) + 1; });
+  const index = {};
+  d.pages.forEach(p => { const k = /^HTTP 3/.test(p.reason) ? 'Redirect (3XX)' : /^HTTP [45]/.test(p.reason) ? 'Error (4XX/5XX)' : p.reason; index[k] = (index[k] || 0) + 1; });
+  // Core Web Vitals: homepage + mobile preferred
+  let cw = null;
+  const ok = d.psiRaw.filter(x => x.m && !x.m.error).sort((a, b) => ((a.u === st.startUrl ? 0 : 1) - (b.u === st.startUrl ? 0 : 1)) || ((a.s === 'mobile' ? 0 : 1) - (b.s === 'mobile' ? 0 : 1)));
+  if (ok.length) {
+    const m = ok[0].m;
+    const fv = (f, l) => (f !== '' && f != null) ? f : l;
+    cw = { url: ok[0].u, strategy: ok[0].s, score: m.score, field: !!m.f_cat, lcp: fv(m.f_lcp, m.lcp), inp: m.f_inp, cls: fv(m.f_cls, m.cls), fcp: fv(m.f_fcp, m.fcp), ttfb: fv(m.f_ttfb, m.ttfb), si: m.si, tbt: m.tbt, opps: m.opps || '', tested: ok.length };
+  }
+  // what's new since the previous audit
+  const whatsNew = [];
+  if (d.hasPrev) {
+    const prevBy = {};
+    Object.keys(d.prevIssues).forEach(k => { const i = k.indexOf('|'); (prevBy[k.slice(0, i)] = prevBy[k.slice(0, i)] || {})[k.slice(i + 1)] = 1; });
+    const ids = {};
+    Object.keys(urlsBy).concat(Object.keys(prevBy)).forEach(id => ids[id] = 1);
+    Object.keys(ids).forEach(id => {
+      if (id === 'content_changed') return;
+      const cur = urlsBy[id] || {}, prev = prevBy[id] || {};
+      let added = 0, removed = 0;
+      Object.keys(cur).forEach(u => { if (!prev[u]) added++; });
+      Object.keys(prev).forEach(u => { if (!cur[u]) removed++; });
+      if (!added && !removed) return;
+      const def = ISSUE_BY_ID_[id] || { name: id, sev: 'Notice', cat: 'Custom' };
+      whatsNew.push({ id: id, name: nameOf[id] || def.name, sev: sevOf[id] || def.sev, cat: catOf[id] || def.cat, now: Object.keys(cur).length, change: Object.keys(cur).length - Object.keys(prev).length, added: added, removed: removed });
+    });
+    whatsNew.sort((a, b) => (SEV_RANK_[a.sev] - SEV_RANK_[b.sev]) || (Math.abs(b.change) - Math.abs(a.change)) || (b.added - a.added));
+  }
+  const top = Object.keys(urlsBy).map(id => ({ id: id, name: nameOf[id], sev: sevOf[id], cat: catOf[id], urls: cnt(id), fix: fixOf[id] }))
+    .sort((a, b) => (SEV_RANK_[a.sev] - SEV_RANK_[b.sev]) || b.urls - a.urls).slice(0, 15);
+  const history = readRows_(SH.history, true).slice(-12).map(r => [String(r[0]), r[10] === '' || r[10] == null ? '' : r[10], r[4], r[5]]);
+  return {
+    site: st.startUrl, runId: st.runId, mode: st.mode || 'website', jsMode: cfg.jsMode, maxPages: cfg.maxPages,
+    crawled: d.pages.length, discovered: Math.max(d.pages.length, readRows_(SH._queue, false).length),
+    htmlOk: d.htmlOk.length, indexable: d.indexable.length, rendered: st.rendered || 0,
+    seo: d.seo, health: st.health, ai: { score: d.ai.score, parts: d.ai.parts },
+    urlsErr: d.nErrPages, urlsOk: d.pages.length - d.nErrPages, sev: d.sevCount, split: split,
+    counts: counts, sevOf: sevOf, sameAsH1: sameAsH1, status: status, index: index, cw: cw, psiKey: !!cfg.psiKey,
+    whatsNew: whatsNew.slice(0, 20), hasPrev: d.hasPrev, top: top, history: history,
+    sitemapUrls: (d.sitemapsInfo || []).reduce((s, x) => s + (x.type === 'URL set' ? x.count : 0), 0),
+    notes: (st.notes || []).slice(-8)
+  };
+}
+
+/* --------------------------------------------------------- helpers ---- */
+
+function rich_(parts) {
+  parts = parts.filter(p => p[0] !== '' && p[0] != null).map(p => [String(p[0])].concat(p.slice(1)));
+  if (!parts.length) parts = [[' ']];
+  const text = parts.map(p => p[0]).join('');
+  let b = SpreadsheetApp.newRichTextValue().setText(text);
+  let i = 0;
+  parts.forEach(p => {
+    const n = p[0].length;
+    let ts = SpreadsheetApp.newTextStyle();
+    if (p[1]) ts = ts.setForegroundColor(p[1]);
+    if (p[2]) ts = ts.setBold(true);
+    if (p[3]) ts = ts.setFontSize(p[3]);
+    b = b.setTextStyle(i, i + n, ts.build());
+    i += n;
+  });
+  return b.build();
+}
+
+/** Stacked bar made of coloured block characters. segs = [[value, color], ...] */
+function barParts_(segs, width) {
+  const tot = segs.reduce((s, x) => s + (Number(x[0]) || 0), 0);
+  if (!tot) return [['░'.repeat(width), DB_.grey]];
+  const ns = segs.map(x => x[0] ? Math.max(1, Math.floor(x[0] / tot * width)) : 0);
+  let diff = width - ns.reduce((a, b) => a + b, 0);
+  let guard = 100;
+  while (diff !== 0 && guard--) { const k = ns.indexOf(Math.max.apply(null, ns)); ns[k] += diff > 0 ? 1 : -1; diff += diff > 0 ? -1 : 1; }
+  return segs.map((x, i) => ['█'.repeat(Math.max(0, ns[i])), x[1]]);
+}
+
+/** Single value bar on a grey track. */
+function valueBarParts_(value, max, width, color) {
+  const n = max ? Math.max(value > 0 ? 1 : 0, Math.round(value / max * width)) : 0;
+  return [['█'.repeat(n), color], ['█'.repeat(Math.max(0, width - n)), DB_.grey]];
+}
+
+/** Core Web Vitals track: green / yellow / red zones with a marker at the value. */
+function trackParts_(v, good, poor, width) {
+  const max = poor * 1.5;
+  const pos = Math.max(0, Math.min(width - 1, Math.round(Math.min(v, max) / max * (width - 1))));
+  const parts = [];
+  for (let i = 0; i < width; i++) {
+    const x = i / (width - 1) * max;
+    const isPos = i === pos;
+    const col = isPos ? DB_.blue : x <= good ? DB_.green : x <= poor ? DB_.yellow : DB_.red;
+    const ch = isPos ? '●' : '━';
+    const last = parts[parts.length - 1];
+    if (last && last[1] === col && !isPos && last[0].slice(-1) !== '●') last[0] += ch; else parts.push([ch, col]);
+  }
+  return parts;
+}
+
+function styleRange_(rg, s) {
+  if (s.bold) rg.setFontWeight('bold');
+  if (s.size) rg.setFontSize(s.size);
+  if (s.color) rg.setFontColor(s.color);
+  if (s.bg) rg.setBackground(s.bg);
+  if (s.align) rg.setHorizontalAlignment(s.align);
+  rg.setVerticalAlignment(s.valign || 'middle');
+  if (s.wrap) rg.setWrap(true);
+  if (s.italic) rg.setFontStyle('italic');
+}
+
+function resetDashboard_(sh) {
+  sh.getCharts().forEach(ch => sh.removeChart(ch));
+  sh.showRows(1, sh.getMaxRows());
+  sh.showColumns(1, sh.getMaxColumns());
+  sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).breakApart();
+  if (sh.getFilter()) sh.getFilter().remove();
+  sh.setConditionalFormatRules([]);
+  sh.clear();
+}
+
+/* ---------------------------------------------------------- writer ---- */
+
+function writeDashboard_(D) {
+  const sh = ensureSheet_(SH.dashboard);
+  resetDashboard_(sh);
+  if (sh.getMaxColumns() < 16) sh.insertColumnsAfter(sh.getMaxColumns(), 16 - sh.getMaxColumns());
+  if (sh.getMaxRows() < 260) sh.insertRowsAfter(sh.getMaxRows(), 260 - sh.getMaxRows());
+  sh.setHiddenGridlines(true);
+  [16, 95, 95, 95, 95, 16, 95, 95, 95, 95, 16, 95, 95, 95, 95, 16].forEach((w, i) => sh.setColumnWidth(i + 1, w));
+  sh.getRange(1, 1, 260, 16).setBackground(DB_.bg).setFontFamily('Arial').setFontColor(DB_.text).setFontSize(10).setVerticalAlignment('middle');
+  const put = (r, c, nc, v, s) => {
+    const rg = sh.getRange(r, c, 1, nc || 1);
+    if ((nc || 1) > 1) rg.merge();
+    const tl = sh.getRange(r, c);
+    if (Array.isArray(v)) tl.setRichTextValue(rich_(v));
+    else if (typeof v === 'string' && v.charAt(0) === '=') tl.setFormula(v);
+    else tl.setValue(safeCell_(v));
+    styleRange_(rg, s || {});
+    return rg;
+  };
+  const box = (r, c, nr, nc) => sh.getRange(r, c, nr, nc).setBackground(DB_.card).setBorder(true, true, true, true, null, null, DB_.border, SpreadsheetApp.BorderStyle.SOLID);
+  const H = (r, h) => sh.setRowHeight(r, h);
+  const charts = [];
+
+  // chart data lives in the hidden _Dash sheet
+  const ds = ensureSheet_(SH._dash);
+  ds.clear();
+  const dput = (a1, rows) => ds.getRange(a1).offset(0, 0, rows.length, rows[0].length).setValues(rows);
+
+  /* ---- row 1: status line, rows 2-4: header card ---- */
+  sh.getRange('A1').setValue('SEO Audit status: Finished ' + D.runId).setFontColor(DB_.sub).setFontStyle('italic').setFontSize(9);
+  box(2, 2, 3, 14);
+  H(2, 30); H(3, 32); H(4, 24); H(5, 14);
+  put(2, 2, 5, 'Website SEO Audit', { bold: true, size: 18 });
+  put(3, 2, 5, '=HYPERLINK("' + D.site.replace(/"/g, '%22') + '","' + D.site.replace(/"/g, '') + '")', { color: DB_.blue, size: 11 });
+  put(4, 2, 5, 'Crawl mode: ' + D.mode + '   ·   JavaScript rendering: ' + D.jsMode + '   ·   Sitemap URLs: ' + D.sitemapUrls, { color: DB_.sub, size: 9 });
+  const stat = (c, nc, label, value, color) => { put(2, c, nc, label, { color: DB_.sub, size: 9, align: 'center' }); put(3, c, nc, value, { bold: true, size: 18, color: color || DB_.blue, align: 'center' }); };
+  stat(7, 2, 'Page limit', D.maxPages);
+  stat(9, 3, 'Audited', D.crawled + ' / ' + D.discovered);
+  put(2, 12, 2, 'Status', { color: DB_.sub, size: 9, align: 'center' });
+  put(3, 12, 2, 'Completed', { bold: true, color: '#ffffff', bg: DB_.green, align: 'center' });
+  put(2, 14, 2, 'Audit date', { color: DB_.sub, size: 9, align: 'center' });
+  put(3, 14, 2, D.runId, { bold: true, size: 10, color: DB_.blue, align: 'center' });
+
+  /* ---- rows 6-16: three score cards with ring gauges ---- */
+  const scoreCards = [
+    ['SEO Score', D.seo.score, 'Grade ' + D.seo.grade, 'Average page score, weighted by issue severity (Error −15, Warning −4, Notice −0.5).', 'A1'],
+    ['Health Score', D.health, '', '% of crawled URLs on your site that don\'t have errors.', 'D1'],
+    ['AI Discoverability', D.ai.score, '', 'How well your pages can be accessed, understood and cited by AI search tools.', 'G1']
+  ];
+  H(6, 30); for (let r = 7; r <= 12; r++) H(r, 28); H(13, 46); H(14, 26); H(15, 42); H(16, 10); H(17, 14);
+  scoreCards.forEach((sc, i) => {
+    const c = DB_CARDS_[i];
+    box(6, c, 11, 4);
+    put(6, c, 4, sc[0], { bold: true, size: 12 });
+    dput(sc[4], [['Score', sc[1]], ['Remaining', Math.max(0, 100 - sc[1])]]);
+    charts.push(['ring', ds.getRange(sc[4]).offset(0, 0, 2, 2), 7, c + 1, 22, scoreColor_(sc[1])]);
+    put(13, c, 4, sc[1], { bold: true, size: 30, color: scoreColor_(sc[1]), align: 'center' });
+    put(14, c + 1, 2, scoreLabel_(sc[1]) + (sc[2] ? '  ·  ' + sc[2] : ''), { bold: true, color: '#ffffff', bg: scoreColor_(sc[1]), align: 'center' });
+    put(15, c, 4, sc[3], { color: DB_.sub, size: 9, align: 'center', wrap: true });
+  });
+
+  /* ---- rows 18-35: crawled pages, error distribution, Core Web Vitals ---- */
+  const R2 = 18, R2END = 35;
+  for (let r = R2; r <= R2END; r++) H(r, 24);
+  H(R2, 30); H(R2END + 1, 14);
+  DB_CARDS_.forEach(c => box(R2, c, R2END - R2 + 1, 4));
+  // crawled pages
+  let c = DB_CARDS_[0];
+  put(R2, c, 4, 'Crawled pages', { bold: true, size: 12 });
+  put(R2 + 1, c, 4, [[String(D.crawled), DB_.blue, true, 22], ['  pages analysed', DB_.sub, false, 10]], { align: 'center' });
+  H(R2 + 1, 40);
+  put(R2 + 2, c, 4, barParts_([[D.split.healthy, DB_.green], [D.split.critical, DB_.red], [D.split.warnings, DB_.yellow], [D.split.notices, '#4285f4']], 34), { size: 11, align: 'center' });
+  const line = (r, col, dot, label, value, color) => { put(r, col, 3, [['●  ', dot, false, 12], [label, DB_.text]]); put(r, col + 3, 1, value, { bold: true, color: color || dot, align: 'right' }); };
+  line(R2 + 4, c, DB_.green, 'Healthy (no errors or warnings)', D.split.healthy);
+  line(R2 + 5, c, DB_.red, 'Critical (with errors)', D.split.critical);
+  line(R2 + 6, c, DB_.yellow, 'Warnings only', D.split.warnings);
+  line(R2 + 7, c, '#4285f4', 'Notices only', D.split.notices);
+  put(R2 + 9, c, 4, 'Totals', { bold: true, color: DB_.sub, size: 9 });
+  line(R2 + 10, c, DB_.red, 'Errors found', D.sev.Error);
+  line(R2 + 11, c, DB_.yellow, 'Warnings found', D.sev.Warning);
+  line(R2 + 12, c, '#4285f4', 'Notices found', D.sev.Notice);
+  line(R2 + 13, c, DB_.green, 'Indexable pages', D.indexable);
+  line(R2 + 14, c, DB_.purple, 'Rendered with JavaScript', D.rendered);
+  line(R2 + 15, c, DB_.sub, 'HTML pages (200)', D.htmlOk);
+  // error distribution donut
+  c = DB_CARDS_[1];
+  put(R2, c, 4, [['Error distribution', DB_.text, true, 12], ['   ' + D.crawled + ' URLs', DB_.sub, false, 10]]);
+  dput('J1', [['URLs without errors', D.urlsOk], ['URLs with errors', D.urlsErr]]);
+  charts.push(['donut', ds.getRange('J1:K2'), R2 + 1, c, 10, [DB_.green, DB_.red]]);
+  line(R2 + 14, c, DB_.green, 'URLs without errors', D.urlsOk);
+  line(R2 + 15, c, DB_.red, 'URLs with errors', D.urlsErr);
+  const pct = D.crawled ? Math.round(D.urlsOk / D.crawled * 100) : 0;
+  put(R2 + 16, c, 4, pct + '% of URLs are error-free', { color: DB_.sub, size: 9, align: 'center' });
+  // Core Web Vitals
+  c = DB_CARDS_[2];
+  put(R2, c, 4, [['Core Web Vitals', DB_.text, true, 12], [D.cw ? '   ' + D.cw.strategy + (D.cw.field ? ' · field data' : ' · lab data') : '', DB_.sub, false, 9]]);
+  put(R2 + 1, c, 4, [['● ', DB_.green], ['Great   ', DB_.sub], ['● ', DB_.yellow], ['Needs improvement   ', DB_.sub], ['● ', DB_.red], ['Poor', DB_.sub]], { size: 9 });
+  if (D.cw) {
+    put(R2 + 2, c, 3, 'Lighthouse performance score', { color: DB_.sub, size: 9 });
+    put(R2 + 2, c + 3, 1, D.cw.score, { bold: true, color: scoreColor_(D.cw.score), align: 'right', size: 12 });
+    let r = R2 + 3;
+    CWV_DEFS_.forEach(m => {
+      const v = D.cw[m[0]];
+      const rt = cwvRating_(v, m[2], m[3]);
+      put(r, c, 3, m[1], { size: 9 });
+      put(r, c + 3, 1, v === '' || v == null ? 'no data' : m[4](v), { bold: true, align: 'right', color: ratingColor_(rt), size: 9 });
+      put(r + 1, c, 4, v === '' || v == null ? [['━'.repeat(34), DB_.grey]] : trackParts_(v, m[2], m[3], 34), { size: 8 });
+      sh.setRowHeight(r + 1, 14);
+      r += 2;
+    });
+    put(R2END, c, 4, 'Tested: ' + D.cw.url, { color: DB_.sub, size: 8 });
+  } else {
+    put(R2 + 3, c, 4, D.psiKey ? 'PageSpeed tests returned no results. See the Performance sheet.' : 'Add a free PageSpeed Insights API key in Settings to measure LCP, INP, CLS, FCP and TTFB.', { color: DB_.sub, wrap: true, align: 'center' });
+    H(R2 + 3, 60);
+  }
+
+  /* ---- score by category ---- */
+  let r = R2END + 2;
+  const cats = D.seo.cats;
+  box(r, 2, cats.length + 3, 14);
+  H(r, 30);
+  put(r, 2, 14, [['Score by category', DB_.text, true, 12], ['   % of URLs without errors or warnings in each area', DB_.sub, false, 9]]);
+  r++;
+  put(r, 2, 3, 'Category', { bold: true, color: DB_.sub, size: 9 });
+  put(r, 5, 7, 'Score', { bold: true, color: DB_.sub, size: 9 });
+  put(r, 12, 1, 'Score', { bold: true, color: DB_.sub, size: 9, align: 'center' });
+  put(r, 13, 1, 'Rating', { bold: true, color: DB_.sub, size: 9, align: 'center' });
+  put(r, 14, 1, 'URLs with errors', { bold: true, color: DB_.sub, size: 8, align: 'center', wrap: true });
+  put(r, 15, 1, 'URLs with warnings', { bold: true, color: DB_.sub, size: 8, align: 'center', wrap: true });
+  H(r, 30);
+  r++;
+  cats.forEach(ct => {
+    put(r, 2, 3, ct[0], { bold: true });
+    put(r, 5, 7, valueBarParts_(ct[1], 100, 60, scoreColor_(ct[1])), { size: 9 });
+    put(r, 12, 1, ct[1], { bold: true, color: scoreColor_(ct[1]), align: 'center' });
+    put(r, 13, 1, scoreLabel_(ct[1]), { color: scoreColor_(ct[1]), align: 'center', size: 9 });
+    put(r, 14, 1, ct[2], { align: 'center', color: ct[2] ? DB_.red : DB_.sub });
+    put(r, 15, 1, ct[3], { align: 'center', color: ct[3] ? DB_.yellow : DB_.sub });
+    H(r, 24);
+    r++;
+  });
+  H(r, 10);
+  r += 2;
+
+  /* ---- on-page SEO analysis cards ---- */
+  put(r, 2, 14, 'On-page SEO analysis', { bold: true, size: 15 }); H(r, 32); r++;
+  put(r, 2, 14, 'Number of URLs affected by each problem. Green = no problem, red = error, yellow = warning, blue = notice.', { color: DB_.sub, size: 9 }); r++;
+  H(r, 8); r++;
+  for (let g = 0; g < ONPAGE_CARDS_.length; g += 3) {
+    const rowsInCard = 1 + Math.max.apply(null, ONPAGE_CARDS_.slice(g, g + 3).map(x => x[1].length)) + 1;
+    for (let k = 0; k < rowsInCard; k++) H(r + k, 26);
+    H(r, 30);
+    ONPAGE_CARDS_.slice(g, g + 3).forEach((card, i) => {
+      const col = DB_CARDS_[i];
+      box(r, col, rowsInCard, 4);
+      let total = 0, worst = '';
+      card[1].forEach(it => { const n = it[1] === '#sameAsH1' ? D.sameAsH1 : (D.counts[it[1]] || 0); total += n; const sv = D.sevOf[it[1]]; if (n && sv && (!worst || SEV_RANK_[sv] < SEV_RANK_[worst])) worst = sv; });
+      put(r, col, 3, card[0], { bold: true, size: 11 });
+      put(r, col + 3, 1, [['● ', total ? DB_.sev[worst || 'Notice'] : DB_.green], [String(total), total ? DB_.sev[worst || 'Notice'] : DB_.green, true]], { align: 'right', size: 9 });
+      card[1].forEach((it, k) => {
+        const n = it[1] === '#sameAsH1' ? D.sameAsH1 : (D.counts[it[1]] || 0);
+        const sv = it[1] === '#sameAsH1' ? 'Notice' : (D.sevOf[it[1]] || (ISSUE_BY_ID_[it[1]] || {}).sev || 'Notice');
+        put(r + 1 + k, col, 3, '   ' + it[0], { color: DB_.text });
+        put(r + 1 + k, col + 3, 1, n, n ? { bold: true, color: '#ffffff', bg: DB_.sev[sv], align: 'center' } : { bold: true, color: '#ffffff', bg: DB_.green, align: 'center' });
+      });
+    });
+    r += rowsInCard;
+    H(r, 14); r++;
+  }
+
+  /* ---- what's new ---- */
+  r++;
+  const wn = D.whatsNew.slice(0, 15);
+  box(r, 2, Math.max(1, wn.length) + 2, 14);
+  H(r, 30);
+  put(r, 2, 14, [["What's new", DB_.text, true, 12], ['   changes since the previous audit', DB_.sub, false, 9]]);
+  r++;
+  [[2, 6, 'Issue'], [8, 1, 'Severity'], [9, 1, 'URLs now'], [10, 1, 'Change'], [12, 1, 'New URLs'], [13, 1, 'Fixed URLs'], [14, 2, 'Category']].forEach(h => put(r, h[0], h[1], h[2], { bold: true, color: DB_.sub, size: 9, align: h[0] === 2 ? 'left' : 'center' }));
+  r++;
+  if (!D.hasPrev) { put(r, 2, 14, 'This is the first audit of this website. Run it again later to see new and fixed issues here.', { color: DB_.sub, italic: true }); H(r, 28); r++; }
+  else if (!wn.length) { put(r, 2, 14, 'No changes since the previous audit.', { color: DB_.sub, italic: true }); r++; }
+  wn.forEach(w => {
+    put(r, 2, 6, [['▲ ', DB_.sev[w.sev]], [w.name, DB_.text]]);
+    put(r, 8, 1, w.sev, { color: DB_.sev[w.sev], bold: true, align: 'center', size: 9 });
+    put(r, 9, 1, w.now, { align: 'center' });
+    put(r, 10, 1, [[(w.change > 0 ? '▲ ' : w.change < 0 ? '▼ ' : '') + Math.abs(w.change), w.change > 0 ? DB_.red : w.change < 0 ? DB_.green : DB_.sub, true]], { align: 'center' });
+    put(r, 12, 1, w.added, { align: 'center', color: w.added ? DB_.red : DB_.sub });
+    put(r, 13, 1, w.removed, { align: 'center', color: w.removed ? DB_.green : DB_.sub });
+    put(r, 14, 2, w.cat, { color: DB_.sub, size: 9, align: 'center' });
+    H(r, 26);
+    r++;
+  });
+  r += 2;
+
+  /* ---- top issues ---- */
+  box(r, 2, D.top.length + 2, 14);
+  H(r, 30);
+  put(r, 2, 14, [['Top issues', DB_.text, true, 12], ['   fix these first: errors, then the warnings affecting most URLs', DB_.sub, false, 9]]);
+  r++;
+  [[2, 5, 'Issue'], [7, 1, 'Severity'], [8, 1, 'URLs'], [9, 2, 'Category'], [12, 4, 'How to fix']].forEach(h => put(r, h[0], h[1], h[2], { bold: true, color: DB_.sub, size: 9, align: h[0] === 2 || h[0] === 12 ? 'left' : 'center' }));
+  r++;
+  D.top.forEach(t => {
+    put(r, 2, 5, [['● ', DB_.sev[t.sev], false, 12], [t.name, DB_.text]], { wrap: true });
+    put(r, 7, 1, t.sev, { bold: true, color: '#ffffff', bg: DB_.sev[t.sev], align: 'center', size: 9 });
+    put(r, 8, 1, t.urls, { bold: true, align: 'center' });
+    put(r, 9, 2, t.cat, { color: DB_.sub, size: 9, align: 'center' });
+    put(r, 12, 4, t.fix, { color: DB_.sub, size: 9, wrap: true });
+    H(r, 36);
+    r++;
+  });
+  r += 2;
+
+  /* ---- status codes, indexability, score history ---- */
+  const R5 = r, R5H = 14;
+  for (let k = 0; k < R5H; k++) H(R5 + k, 24);
+  H(R5, 30);
+  DB_CARDS_.forEach(cc => box(R5, cc, R5H, 4));
+  c = DB_CARDS_[0];
+  put(R5, c, 4, 'Status codes', { bold: true, size: 12 });
+  const scColors = { '2XX': DB_.green, '3XX': '#4285f4', '4XX': DB_.orange, '5XX': DB_.red, 'Blocked': DB_.sub, 'Failed': '#3c4043' };
+  const scKeys = Object.keys(D.status).sort();
+  const scMax = Math.max.apply(null, scKeys.map(k => D.status[k]).concat([1]));
+  scKeys.slice(0, 8).forEach((k, i) => {
+    put(R5 + 2 + i, c, 1, [['● ', scColors[k] || DB_.sub, false, 12], [k, DB_.text, true]]);
+    put(R5 + 2 + i, c + 1, 2, valueBarParts_(D.status[k], scMax, 18, scColors[k] || DB_.sub), { size: 9 });
+    put(R5 + 2 + i, c + 3, 1, D.status[k], { bold: true, align: 'right' });
+  });
+  c = DB_CARDS_[1];
+  put(R5, c, 4, 'Indexability', { bold: true, size: 12 });
+  const ixKeys = Object.keys(D.index).sort((a, b) => D.index[b] - D.index[a]);
+  const ixMax = Math.max.apply(null, ixKeys.map(k => D.index[k]).concat([1]));
+  ixKeys.slice(0, 10).forEach((k, i) => {
+    const col = k === 'Indexable' ? DB_.green : /Error/.test(k) ? DB_.red : /Redirect/.test(k) ? '#4285f4' : DB_.yellow;
+    put(R5 + 2 + i, c, 2, k, { size: 9 });
+    put(R5 + 2 + i, c + 2, 1, valueBarParts_(D.index[k], ixMax, 9, col), { size: 8 });
+    put(R5 + 2 + i, c + 3, 1, D.index[k], { bold: true, align: 'right' });
+  });
+  c = DB_CARDS_[2];
+  put(R5, c, 4, 'Score history', { bold: true, size: 12 });
+  if (D.history.length) {
+    dput('P1', [['Audit', 'SEO score', 'Health score', 'AI score']].concat(D.history.map(h => [h[0].slice(0, 10), h[1] === '' ? null : h[1], h[2], h[3]]).map(x => x.map(v => v === null ? '' : v))));
+    charts.push(['line', ds.getRange(1, 16, D.history.length + 1, 4), R5 + 1, c, 6]);
+  }
+  r = R5 + R5H + 2;
+
+  /* ---- notes ---- */
+  if (D.notes.length) {
+    box(r, 2, D.notes.length + 1, 14);
+    put(r, 2, 14, 'Notes from this audit', { bold: true, size: 11 }); H(r, 28);
+    D.notes.forEach((n, i) => put(r + 1 + i, 2, 14, '•  ' + n, { color: DB_.sub, size: 9, wrap: true }));
+    r += D.notes.length + 2;
+  }
+  put(r, 2, 14, 'Generated by Website SEO Audit for Google Sheets · Download a full report: SEO Audit > Export / download > Dashboard report', { color: DB_.sub, size: 8, italic: true });
+  if (sh.getMaxRows() > r + 5) sh.hideRows(r + 5, sh.getMaxRows() - r - 4);
+  if (sh.getMaxColumns() > 16) sh.hideColumns(17, sh.getMaxColumns() - 16);
+
+  /* ---- native charts ---- */
+  charts.forEach(ch => {
+    try {
+      let b = null;
+      if (ch[0] === 'ring') {
+        b = sh.newChart().asPieChart().addRange(ch[1]).setNumHeaders(0)
+          .setOption('pieHole', 0.74).setOption('legend', { position: 'none' }).setOption('pieSliceText', 'none')
+          .setOption('colors', [ch[5], DB_.grey]).setOption('chartArea', { left: 4, top: 4, width: '96%', height: '96%' })
+          .setOption('backgroundColor', '#ffffff').setOption('enableInteractivity', false).setOption('pieSliceBorderColor', '#ffffff')
+          .setOption('width', 160).setOption('height', 160).setPosition(ch[2], ch[3], ch[4], 2);
+      } else if (ch[0] === 'donut') {
+        b = sh.newChart().asPieChart().addRange(ch[1]).setNumHeaders(0)
+          .setOption('pieHole', 0.6).setOption('legend', { position: 'none' }).setOption('pieSliceText', 'percentage')
+          .setOption('colors', ch[5]).setOption('chartArea', { left: 10, top: 6, width: '94%', height: '94%' })
+          .setOption('backgroundColor', '#ffffff').setOption('pieSliceBorderColor', '#ffffff')
+          .setOption('width', 360).setOption('height', 300).setPosition(ch[2], ch[3], ch[4], 4);
+      } else if (ch[0] === 'line') {
+        b = sh.newChart().asLineChart().addRange(ch[1]).setNumHeaders(1)
+          .setOption('colors', [DB_.blue, DB_.green, DB_.purple]).setOption('legend', { position: 'bottom' })
+          .setOption('vAxis', { viewWindow: { min: 0, max: 100 }, gridlines: { color: '#eeeeee' } }).setOption('pointSize', 6)
+          .setOption('backgroundColor', '#ffffff').setOption('chartArea', { left: 34, top: 10, width: '84%', height: '68%' })
+          .setOption('width', 365).setOption('height', 290).setPosition(ch[2], ch[3], ch[4], 4);
+      }
+      if (!b) return;
+      if (b.setColors && ch[0] !== 'line') b = b.setColors(ch[0] === 'ring' ? [ch[5], DB_.grey] : ch[5]);
+      sh.insertChart(b.build());
+    } catch (e) { console.log('Chart failed: ' + e.message); }
+  });
+  ss_().setActiveSheet(sh);
+}
+
+/** PNG blobs of the dashboard charts, keyed seo / health / ai / errors / history. */
+function dashChartBlobs_() {
+  const out = {};
+  const sh = ss_().getSheetByName(SH.dashboard);
+  if (!sh) return out;
+  const key = { A1: 'seo', D1: 'health', G1: 'ai', J1: 'errors', P1: 'history' };
+  sh.getCharts().forEach(ch => {
+    try {
+      const a1 = ch.getRanges()[0].getA1Notation().split(':')[0];
+      if (key[a1]) out[key[a1]] = ch.getAs('image/png');
+    } catch (e) { /* skip */ }
+  });
+  return out;
+}
+
+
+/* =========================================== DASHBOARD REPORT (DOC) === */
+
+/** Builds a styled Google Doc report from the last audit, plus Word (.docx) and PDF copies in Drive. */
+function exportDashboardReport() {
+  const D = siteGet_('dash', null);
+  if (!D) { alert_('No audit results found. Run an audit first (SEO Audit > 2. Start new audit).'); return; }
+  toast_('Building the report document… this takes up to a minute.');
+  const host = hostOf_(D.site) || 'site';
+  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HHmm');
+  const title = 'SEO Audit Report - ' + host + ' - ' + stamp;
+  const doc = DocumentApp.create(title);
+  const body = doc.getBody();
+  body.setMarginTop(40).setMarginBottom(40).setMarginLeft(46).setMarginRight(46);
+  const blobs = dashChartBlobs_();
+  const A = DocumentApp.HorizontalAlignment;
+  const FONT = 'Arial';
+
+  const para = (text, o) => {
+    o = o || {};
+    const p = body.appendParagraph(String(text === '' || text == null ? ' ' : text));
+    if (o.heading) p.setHeading(o.heading);
+    const t = p.editAsText();
+    t.setFontFamily(FONT).setFontSize(o.size || 10.5).setForegroundColor(o.color || DB_.text).setBold(!!o.bold).setItalic(!!o.italic);
+    if (o.align) p.setAlignment(o.align);
+    p.setSpacingBefore(o.before != null ? o.before : 0).setSpacingAfter(o.after != null ? o.after : 6);
+    return p;
+  };
+  const heading = (text, sub) => {
+    para(text, { heading: DocumentApp.ParagraphHeading.HEADING1, size: 17, bold: true, color: DB_.blue, before: 14, after: 2 });
+    if (sub) para(sub, { size: 9.5, color: DB_.sub, after: 8 });
+  };
+  /** colored text runs inside a paragraph or cell: parts = [[text, color, bold, size]] */
+  const runs = (textEl, parts, base) => {
+    const full = parts.map(p => String(p[0])).join('') || ' ';
+    textEl.setText(full);
+    textEl.setFontFamily(FONT).setFontSize(base || 10).setForegroundColor(DB_.text).setBold(false);
+    let i = 0;
+    parts.forEach(p => {
+      const s = String(p[0]), n = s.length;
+      if (n) {
+        if (p[1]) textEl.setForegroundColor(i, i + n - 1, p[1]);
+        if (p[2]) textEl.setBold(i, i + n - 1, true);
+        if (p[3]) textEl.setFontSize(i, i + n - 1, p[3]);
+      }
+      i += n;
+    });
+  };
+  const barText = parts => parts.map(p => [p[0], p[1]]);
+  const table = (rows, o) => {
+    o = o || {};
+    const t = body.appendTable(rows.map(r => r.map(v => (v === null || v === undefined) ? '' : (Array.isArray(v) ? ' ' : String(v)))));
+    t.setBorderColor(o.border || '#dadce0').setBorderWidth(o.borderWidth != null ? o.borderWidth : 1);
+    rows.forEach((r, i) => r.forEach((v, j) => {
+      const cell = t.getRow(i).getCell(j);
+      cell.setPaddingTop(4).setPaddingBottom(4).setPaddingLeft(6).setPaddingRight(6).setVerticalAlignment(DocumentApp.VerticalAlignment.CENTER);
+      const tx = cell.editAsText();
+      if (Array.isArray(v)) runs(tx, v, o.size || 9.5);
+      else tx.setFontFamily(FONT).setFontSize(o.size || 9.5).setForegroundColor(DB_.text);
+      if (o.header && i === 0) { cell.setBackgroundColor(o.headerBg || DB_.blue); tx.setForegroundColor(o.headerColor || '#ffffff').setBold(true); }
+    }));
+    if (o.widths) o.widths.forEach((w, j) => { if (w) t.setColumnWidth(j, w); });
+    para('', { size: 4, after: 4 });
+    return t;
+  };
+  const cellStyle = (t, i, j, s) => {
+    const cell = t.getRow(i).getCell(j);
+    const tx = cell.editAsText();
+    if (s.bg) cell.setBackgroundColor(s.bg);
+    if (s.color) tx.setForegroundColor(s.color);
+    if (s.bold) tx.setBold(true);
+    if (s.size) tx.setFontSize(s.size);
+    if (s.align) cell.getChild(0).asParagraph().setAlignment(s.align);
+  };
+
+  /* ---------- cover ---------- */
+  para('WEBSITE SEO AUDIT REPORT', { size: 10, bold: true, color: DB_.sub, after: 2 });
+  para(host, { size: 26, bold: true, color: DB_.text, after: 2 });
+  para(D.site, { size: 10, color: DB_.blue, after: 12 });
+  const sum = table([
+    ['Page limit', 'Audited', 'Status', 'Audit date', 'Crawl mode'],
+    [String(D.maxPages), D.crawled + ' / ' + D.discovered, 'Completed', D.runId, D.mode + (D.rendered ? ' · ' + D.rendered + ' pages JS-rendered' : '')]
+  ], { header: true, headerBg: '#e8f0fe', headerColor: DB_.sub, size: 10 });
+  for (let j = 0; j < 5; j++) cellStyle(sum, 1, j, { bold: true, color: DB_.blue, size: 12, align: A.CENTER });
+  for (let j = 0; j < 5; j++) cellStyle(sum, 0, j, { align: A.CENTER });
+  cellStyle(sum, 1, 2, { bg: DB_.green, color: '#ffffff' });
+
+  /* ---------- scores ---------- */
+  heading('Scores', 'Three headline scores summarise the audit. Green ≥ 80, orange 50–79, red below 50.');
+  const sc = [['SEO Score', D.seo.score, 'Grade ' + D.seo.grade, 'Average page score weighted by issue severity'],
+    ['Health Score', D.health, '', '% of crawled URLs without errors'],
+    ['AI Discoverability', D.ai.score, '', 'How well AI search tools can access, understand and cite your pages']];
+  const st = body.appendTable([['', '', '']]);
+  st.setBorderColor('#ffffff').setBorderWidth(0);
+  sc.forEach((s, j) => {
+    const cell = st.getRow(0).getCell(j);
+    cell.setBackgroundColor('#f8f9fa').setPaddingTop(10).setPaddingBottom(10).setPaddingLeft(8).setPaddingRight(8);
+    const p0 = cell.getChild(0).asParagraph();
+    p0.setText(s[0]); p0.setAlignment(A.CENTER);
+    p0.editAsText().setFontFamily(FONT).setFontSize(11).setBold(true).setForegroundColor(DB_.text);
+    const key = ['seo', 'health', 'ai'][j];
+    if (blobs[key]) {
+      const img = cell.appendImage(blobs[key]);
+      img.setWidth(118).setHeight(118);
+      try { img.getParent().asParagraph().setAlignment(A.CENTER); } catch (e) { /* ignore */ }
+    }
+    const p1 = cell.appendParagraph(String(s[1]));
+    p1.setAlignment(A.CENTER);
+    p1.editAsText().setFontFamily(FONT).setFontSize(34).setBold(true).setForegroundColor(scoreColor_(s[1]));
+    const p2 = cell.appendParagraph(' ' + scoreLabel_(s[1]) + (s[2] ? ' · ' + s[2] : '') + ' ');
+    p2.setAlignment(A.CENTER);
+    p2.editAsText().setFontFamily(FONT).setFontSize(10).setBold(true).setForegroundColor('#ffffff').setBackgroundColor(scoreColor_(s[1]));
+    const p3 = cell.appendParagraph(s[3]);
+    p3.setAlignment(A.CENTER);
+    p3.editAsText().setFontFamily(FONT).setFontSize(8.5).setBold(false).setForegroundColor(DB_.sub);
+  });
+  para('', { size: 4 });
+
+  /* ---------- executive summary ---------- */
+  heading('Summary');
+  const errTop = D.top.filter(t => t.sev === 'Error').slice(0, 3).map(t => t.name.toLowerCase() + ' (' + t.urls + ' URLs)');
+  const weakest = D.seo.cats.filter(c => c[1] < 80).slice(0, 3).map(c => c[0] + ' ' + c[1] + '/100');
+  const lines = [
+    'We crawled ' + D.crawled + ' URLs; ' + D.indexable + ' are indexable and ' + D.urlsErr + ' have at least one error.',
+    'The site scores ' + D.seo.score + '/100 for SEO (grade ' + D.seo.grade + ', ' + scoreLabel_(D.seo.score).toLowerCase() + '), ' + D.health + '/100 for health and ' + D.ai.score + '/100 for AI discoverability.',
+    errTop.length ? 'Most important errors: ' + errTop.join(', ') + '.' : 'No errors were found.',
+    weakest.length ? 'Weakest areas: ' + weakest.join(', ') + '.' : 'All areas score 80 or higher.'
+  ];
+  if (D.cw) lines.push('Core Web Vitals (' + D.cw.strategy + '): Lighthouse performance ' + D.cw.score + '/100, LCP ' + (D.cw.lcp !== '' && D.cw.lcp != null ? Math.round(D.cw.lcp / 100) / 10 + ' s' : 'n/a') + ', CLS ' + (D.cw.cls !== '' && D.cw.cls != null ? Math.round(D.cw.cls * 1000) / 1000 : 'n/a') + '.');
+  lines.forEach(l => { const li = body.appendListItem(l); li.setGlyphType(DocumentApp.GlyphType.BULLET); li.editAsText().setFontFamily(FONT).setFontSize(10.5).setForegroundColor(DB_.text); li.setSpacingAfter(4); });
+
+  /* ---------- crawled pages + error distribution ---------- */
+  heading('Crawled pages', 'Each crawled URL is counted once, by its most serious problem.');
+  const bp = body.appendParagraph(' ');
+  runs(bp.editAsText(), barText(barParts_([[D.split.healthy, DB_.green], [D.split.critical, DB_.red], [D.split.warnings, DB_.yellow], [D.split.notices, '#4285f4']], 48)), 12);
+  const ct = table([
+    ['', 'Pages', 'Share'],
+    [[['●  ', DB_.green, false, 12], ['Healthy (no errors or warnings)']], D.split.healthy, pctS_(D.split.healthy, D.crawled)],
+    [[['●  ', DB_.red, false, 12], ['Critical (with errors)']], D.split.critical, pctS_(D.split.critical, D.crawled)],
+    [[['●  ', DB_.yellow, false, 12], ['Warnings only']], D.split.warnings, pctS_(D.split.warnings, D.crawled)],
+    [[['●  ', '#4285f4', false, 12], ['Notices only']], D.split.notices, pctS_(D.split.notices, D.crawled)],
+    [[['●  ', DB_.green, false, 12], ['Indexable pages']], D.indexable, pctS_(D.indexable, D.crawled)]
+  ], { header: true, headerBg: '#f1f3f4', headerColor: DB_.sub, widths: [300, 90, 90] });
+  for (let i = 1; i <= 5; i++) { cellStyle(ct, i, 1, { bold: true, align: A.CENTER }); cellStyle(ct, i, 2, { align: A.CENTER, color: DB_.sub }); }
+  if (blobs.errors) {
+    para('Error distribution', { size: 11, bold: true, before: 6, after: 2 });
+    const ip = body.appendParagraph('');
+    ip.appendInlineImage(blobs.errors).setWidth(260).setHeight(217);
+    ip.setAlignment(A.CENTER);
+  }
+  const ed = table([['URLs without errors', 'URLs with errors', 'Errors', 'Warnings', 'Notices'],
+    [D.urlsOk, D.urlsErr, D.sev.Error, D.sev.Warning, D.sev.Notice]], { header: true, headerBg: '#f1f3f4', headerColor: DB_.sub });
+  [DB_.green, DB_.red, DB_.red, DB_.yellow, '#4285f4'].forEach((c, j) => { cellStyle(ed, 1, j, { bold: true, color: c, size: 14, align: A.CENTER }); cellStyle(ed, 0, j, { align: A.CENTER }); });
+
+  /* ---------- Core Web Vitals ---------- */
+  heading('Core Web Vitals', D.cw ? 'Measured with Google PageSpeed Insights (' + D.cw.strategy + ', ' + (D.cw.field ? 'real-user field data where available' : 'lab data') + ') on ' + D.cw.url : '');
+  if (D.cw) {
+    const rows = [['Metric', 'Value', 'Rating', 'Good if under', 'Scale (green · yellow · red)']];
+    CWV_DEFS_.forEach(m => {
+      const v = D.cw[m[0]];
+      const has = v !== '' && v != null;
+      rows.push([m[1], has ? String(m[4](v)) : 'no data', has ? cwvRating_(v, m[2], m[3]) : '—', String(m[4](m[2])), has ? barText(trackParts_(v, m[2], m[3], 24)) : '']);
+    });
+    const cwT = table(rows, { header: true, widths: [170, 60, 100, 70, 160] });
+    CWV_DEFS_.forEach((m, k) => {
+      const v = D.cw[m[0]];
+      const rt = cwvRating_(v, m[2], m[3]);
+      cellStyle(cwT, k + 1, 1, { bold: true, color: ratingColor_(rt), align: A.CENTER });
+      if (rt) cellStyle(cwT, k + 1, 2, { bg: rt === 'Great' ? '#e6f4ea' : rt === 'Poor' ? '#fce8e6' : '#fef7e0', color: ratingColor_(rt), bold: true, align: A.CENTER });
+      cellStyle(cwT, k + 1, 3, { color: DB_.sub, align: A.CENTER });
+    });
+    para('Lighthouse performance score: ' + D.cw.score + '/100' + (D.cw.opps ? '. Biggest opportunities: ' + D.cw.opps : ''), { size: 9.5, color: DB_.sub });
+  } else para(D.psiKey ? 'PageSpeed tests returned no results for this audit.' : 'Not measured. Add a free PageSpeed Insights API key in the Settings sheet to include LCP, INP, CLS, FCP and TTFB.', { color: DB_.sub, italic: true });
+
+  /* ---------- score by category ---------- */
+  heading('Score by category', '% of crawled URLs with no errors or warnings in each area.');
+  const catRows = [['Category', 'Score', '', 'Rating', 'URLs with errors', 'URLs with warnings']];
+  D.seo.cats.forEach(c => catRows.push([c[0], String(c[1]), barText(valueBarParts_(c[1], 100, 20, scoreColor_(c[1]))), scoreLabel_(c[1]), String(c[2]), String(c[3])]));
+  const catT = table(catRows, { header: true, widths: [130, 50, 150, 80, 60, 60] });
+  D.seo.cats.forEach((c, k) => {
+    cellStyle(catT, k + 1, 0, { bold: true });
+    cellStyle(catT, k + 1, 1, { bold: true, color: scoreColor_(c[1]), align: A.CENTER });
+    cellStyle(catT, k + 1, 3, { color: scoreColor_(c[1]), align: A.CENTER });
+    cellStyle(catT, k + 1, 4, { align: A.CENTER, color: c[2] ? DB_.red : DB_.sub });
+    cellStyle(catT, k + 1, 5, { align: A.CENTER, color: c[3] ? DB_.yellow : DB_.sub });
+  });
+
+  /* ---------- on-page analysis ---------- */
+  body.appendPageBreak();
+  heading('On-page SEO analysis', 'Number of URLs affected by each problem. Green = none, red = error, yellow = warning, blue = notice.');
+  for (let g = 0; g < ONPAGE_CARDS_.length; g += 3) {
+    const group = ONPAGE_CARDS_.slice(g, g + 3);
+    const maxItems = Math.max.apply(null, group.map(x => x[1].length));
+    const rows = [];
+    rows.push(group.map(cd => cd[0]).reduce((a, n) => a.concat([n, '']), []));
+    for (let k = 0; k < maxItems; k++) rows.push(group.reduce((a, cd) => { const it = cd[1][k]; return a.concat(it ? [it[0], String(it[1] === '#sameAsH1' ? D.sameAsH1 : (D.counts[it[1]] || 0))] : ['', '']); }, []));
+    const t = table(rows, { border: '#ffffff', borderWidth: 2, size: 9.5, widths: [125, 38, 125, 38, 125, 38] });
+    group.forEach((cd, gi) => {
+      cellStyle(t, 0, gi * 2, { bold: true, bg: '#e8f0fe', size: 10.5 });
+      cellStyle(t, 0, gi * 2 + 1, { bg: '#e8f0fe' });
+      cd[1].forEach((it, k) => {
+        const n = it[1] === '#sameAsH1' ? D.sameAsH1 : (D.counts[it[1]] || 0);
+        const sv = it[1] === '#sameAsH1' ? 'Notice' : (D.sevOf[it[1]] || (ISSUE_BY_ID_[it[1]] || {}).sev || 'Notice');
+        cellStyle(t, k + 1, gi * 2, { bg: '#f8f9fa' });
+        cellStyle(t, k + 1, gi * 2 + 1, { bg: n ? DB_.sev[sv] : DB_.green, color: '#ffffff', bold: true, align: A.CENTER });
+      });
+    });
+  }
+
+  /* ---------- what's new ---------- */
+  heading("What's new", 'Changes since the previous audit of this website.');
+  if (!D.hasPrev) para('This is the first audit of this website. Run the audit again later to see new and fixed issues.', { color: DB_.sub, italic: true });
+  else if (!D.whatsNew.length) para('No changes since the previous audit.', { color: DB_.sub, italic: true });
+  else {
+    const wn = D.whatsNew.slice(0, 20);
+    const t = table([['Issue', 'Severity', 'URLs now', 'Change', 'New URLs', 'Fixed URLs']].concat(wn.map(w => [w.name, w.sev, String(w.now), (w.change > 0 ? '▲ ' : w.change < 0 ? '▼ ' : '') + Math.abs(w.change), String(w.added), String(w.removed)])), { header: true, widths: [210, 60, 55, 55, 55, 55] });
+    wn.forEach((w, k) => {
+      cellStyle(t, k + 1, 1, { color: DB_.sev[w.sev], bold: true, align: A.CENTER });
+      cellStyle(t, k + 1, 2, { align: A.CENTER });
+      cellStyle(t, k + 1, 3, { color: w.change > 0 ? DB_.red : w.change < 0 ? DB_.green : DB_.sub, bold: true, align: A.CENTER });
+      cellStyle(t, k + 1, 4, { color: w.added ? DB_.red : DB_.sub, align: A.CENTER });
+      cellStyle(t, k + 1, 5, { color: w.removed ? DB_.green : DB_.sub, align: A.CENTER });
+    });
+  }
+
+  /* ---------- top issues + action plan ---------- */
+  body.appendPageBreak();
+  heading('Top issues', 'The most important problems: errors first, then the warnings affecting the most URLs.');
+  const ti = table([['Issue', 'Severity', 'URLs', 'Category', 'How to fix']].concat(D.top.map(t => [t.name, t.sev, String(t.urls), t.cat, t.fix])), { header: true, size: 9, widths: [150, 58, 40, 80, 190] });
+  D.top.forEach((t, k) => {
+    cellStyle(ti, k + 1, 0, { bold: true });
+    cellStyle(ti, k + 1, 1, { bg: DB_.sev[t.sev], color: '#ffffff', bold: true, align: A.CENTER });
+    cellStyle(ti, k + 1, 2, { bold: true, align: A.CENTER });
+    cellStyle(ti, k + 1, 3, { color: DB_.sub });
+    cellStyle(ti, k + 1, 4, { color: DB_.sub });
+  });
+  heading('Action plan', 'Suggested order of work.');
+  D.top.slice(0, 10).forEach((t, k) => {
+    const li = body.appendListItem(' ');
+    li.setGlyphType(DocumentApp.GlyphType.NUMBER);
+    runs(li.editAsText(), [[t.name, DB_.text, true], ['  (' + t.urls + ' URLs, ' + t.sev.toLowerCase() + ')  ', DB_.sev[t.sev]], [t.fix, DB_.sub]], 10);
+    li.setSpacingAfter(4);
+  });
+
+  /* ---------- status codes, indexability, AI, history ---------- */
+  heading('Status codes and indexability');
+  const keys = Object.keys(D.status).sort();
+  const smax = Math.max.apply(null, keys.map(k => D.status[k]).concat([1]));
+  const scCol = { '2XX': DB_.green, '3XX': '#4285f4', '4XX': DB_.orange, '5XX': DB_.red };
+  table([['Status', 'URLs', '']].concat(keys.map(k => [k, String(D.status[k]), barText(valueBarParts_(D.status[k], smax, 24, scCol[k] || DB_.sub))])), { header: true, headerBg: '#f1f3f4', headerColor: DB_.sub, widths: [120, 60, 240] });
+  const ik = Object.keys(D.index).sort((a, b) => D.index[b] - D.index[a]);
+  const imax = Math.max.apply(null, ik.map(k => D.index[k]).concat([1]));
+  table([['Indexability', 'URLs', '']].concat(ik.map(k => [k, String(D.index[k]), barText(valueBarParts_(D.index[k], imax, 24, k === 'Indexable' ? DB_.green : DB_.yellow))])), { header: true, headerBg: '#f1f3f4', headerColor: DB_.sub, widths: [180, 60, 180] });
+
+  heading('AI discoverability', 'Score ' + D.ai.score + '/100. Breakdown:');
+  const aiT = table([['Component', 'Points', 'Max', 'Notes']].concat((D.ai.parts || []).map(p => [p[0], String(p[1]), String(p[2]), String(p[3] || '')])), { header: true, size: 9, widths: [160, 50, 40, 230] });
+  (D.ai.parts || []).forEach((p, k) => cellStyle(aiT, k + 1, 1, { bold: true, align: A.CENTER, color: scoreColor_(p[2] ? p[1] / p[2] * 100 : 0) }));
+
+  if (blobs.history && D.history.length > 1) {
+    heading('Score history');
+    const hp = body.appendParagraph('');
+    hp.appendInlineImage(blobs.history).setWidth(420).setHeight(334);
+    hp.setAlignment(A.CENTER);
+  }
+
+  /* ---------- appendix ---------- */
+  heading('How the scores are calculated');
+  [['SEO Score', 'Every crawled URL starts at 100 and loses 15 points per error type, 4 per warning type and 0.5 per notice type. The site score is the average page score minus up to 30 points for site-wide problems (robots.txt, sitemap, HTTPS). Grades: A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 50, F < 50.'],
+    ['Health Score', 'Percentage of crawled URLs with no errors.'],
+    ['AI Discoverability', 'AI search bots allowed in robots.txt (25), server responds to AI bots (15), content visible without JavaScript (20), structured data (15), titles and meta descriptions (10), XML sitemap (5), llms.txt (5).']]
+    .forEach(x => { const p = body.appendParagraph(' '); runs(p.editAsText(), [[x[0] + ': ', DB_.text, true], [x[1], DB_.sub]], 9.5); p.setSpacingAfter(5); });
+  if (D.notes.length) { para('Notes from this audit', { bold: true, size: 10, before: 8 }); D.notes.forEach(n => para('• ' + n, { size: 9, color: DB_.sub, after: 2 })); }
+  para('Generated by Website SEO Audit for Google Sheets · ' + stamp, { size: 8, italic: true, color: DB_.sub, before: 14, align: A.CENTER });
+
+  // remove the empty first paragraph Google adds to new documents
+  try { const first = body.getChild(0); if (first.getType() === DocumentApp.ElementType.PARAGRAPH && !first.asParagraph().getText()) first.removeFromParent(); } catch (e) { /* keep */ }
+  doc.saveAndClose();
+
+  // move into the exports folder and create Word + PDF copies
+  const it = DriveApp.getFoldersByName('SEO Audit Exports');
+  const folder = it.hasNext() ? it.next() : DriveApp.createFolder('SEO Audit Exports');
+  DriveApp.getFileById(doc.getId()).moveTo(folder);
+  const links = { doc: doc.getUrl() };
+  ['docx', 'pdf'].forEach(fmt => {
+    try {
+      const r = UrlFetchApp.fetch('https://docs.google.com/document/d/' + doc.getId() + '/export?format=' + fmt, { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+      if (r.getResponseCode() === 200) links[fmt] = folder.createFile(r.getBlob().setName(title + '.' + fmt)).getUrl();
+    } catch (e) { /* skip */ }
+  });
+  const html = HtmlService.createHtmlOutput('<div style="font-family:Arial;font-size:14px;line-height:1.7">' +
+    '<p><b>Report ready</b> for ' + host + '</p>' +
+    '<p>📄 <a target="_blank" href="' + links.doc + '">Open the Google Doc</a></p>' +
+    (links.docx ? '<p>📝 <a target="_blank" href="' + links.docx + '">Download Microsoft Word (.docx)</a></p>' : '<p>Word copy unavailable: in the Google Doc use File &gt; Download &gt; Microsoft Word.</p>') +
+    (links.pdf ? '<p>📕 <a target="_blank" href="' + links.pdf + '">Download PDF</a></p>' : '') +
+    '<p style="color:#5f6368;font-size:12px">Saved in Google Drive &gt; SEO Audit Exports.</p></div>').setWidth(430).setHeight(250);
+  SpreadsheetApp.getUi().showModalDialog(html, 'Dashboard report');
+}
+
+function pctS_(n, tot) { return tot ? Math.round(n / tot * 100) + '%' : '0%'; }
