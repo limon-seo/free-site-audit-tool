@@ -93,6 +93,7 @@ function onOpen() {
     .addItem('Audit status', 'showStatus')
     .addItem('Remove data (start fresh for a new website)', 'removeData')
     .addSeparator()
+    .addItem('Rebuild dashboard (redraw charts)', 'rebuildDashboard')
     .addItem('Inspect URL (URL Details sheet)', 'showUrlDetails')
     .addItem('Test JavaScript renderer on Start URL', 'testRenderer')
     .addSeparator()
@@ -3327,7 +3328,7 @@ function resetDashboard_(sh) {
 function writeDashboard_(D) {
   const sh = ensureSheet_(SH.dashboard);
   resetDashboard_(sh);
-  if (sh.getMaxColumns() < 16) sh.insertColumnsAfter(sh.getMaxColumns(), 16 - sh.getMaxColumns());
+  if (sh.getMaxColumns() < 40) sh.insertColumnsAfter(sh.getMaxColumns(), 40 - sh.getMaxColumns());
   if (sh.getMaxRows() < 260) sh.insertRowsAfter(sh.getMaxRows(), 260 - sh.getMaxRows());
   sh.setHiddenGridlines(true);
   [16, 95, 95, 95, 95, 16, 95, 95, 95, 95, 16, 95, 95, 95, 95, 16].forEach((w, i) => sh.setColumnWidth(i + 1, w));
@@ -3346,9 +3347,8 @@ function writeDashboard_(D) {
   const H = (r, h) => sh.setRowHeight(r, h);
   const charts = [];
 
-  // chart data lives in the hidden _Dash sheet
-  const ds = ensureSheet_(SH._dash);
-  ds.clear();
+  // chart data lives in hidden columns (T onwards) of the Dashboard itself; charts are told to read hidden data
+  const ds = sh;
   const dput = (a1, rows) => ds.getRange(a1).offset(0, 0, rows.length, rows[0].length).setValues(rows);
 
   /* ---- row 1: status line, rows 2-4: header card ---- */
@@ -3368,9 +3368,9 @@ function writeDashboard_(D) {
 
   /* ---- rows 6-16: three score cards with ring gauges ---- */
   const scoreCards = [
-    ['SEO Score', D.seo.score, 'Grade ' + D.seo.grade, 'Average page score, weighted by issue severity (Error −15, Warning −4, Notice −0.5).', 'A1'],
-    ['Health Score', D.health, '', '% of crawled URLs on your site that don\'t have errors.', 'D1'],
-    ['AI Discoverability', D.ai.score, '', 'How well your pages can be accessed, understood and cited by AI search tools.', 'G1']
+    ['SEO Score', D.seo.score, 'Grade ' + D.seo.grade, 'Average page score, weighted by issue severity (Error −15, Warning −4, Notice −0.5).', 'T1'],
+    ['Health Score', D.health, '', '% of crawled URLs on your site that don\'t have errors.', 'W1'],
+    ['AI Discoverability', D.ai.score, '', 'How well your pages can be accessed, understood and cited by AI search tools.', 'Z1']
   ];
   H(6, 30); for (let r = 7; r <= 12; r++) H(r, 28); H(13, 46); H(14, 26); H(15, 42); H(16, 10); H(17, 14);
   scoreCards.forEach((sc, i) => {
@@ -3410,8 +3410,8 @@ function writeDashboard_(D) {
   // error distribution donut
   c = DB_CARDS_[1];
   put(R2, c, 4, [['Error distribution', DB_.text, true, 12], ['   ' + D.crawled + ' URLs', DB_.sub, false, 10]]);
-  dput('J1', [['URLs without errors', D.urlsOk], ['URLs with errors', D.urlsErr]]);
-  charts.push(['donut', ds.getRange('J1:K2'), R2 + 1, c, 10, [DB_.green, DB_.red]]);
+  dput('AC1', [['URLs without errors', D.urlsOk], ['URLs with errors', D.urlsErr]]);
+  charts.push(['donut', ds.getRange('AC1:AD2'), R2 + 1, c, 10, [DB_.green, DB_.red]]);
   line(R2 + 14, c, DB_.green, 'URLs without errors', D.urlsOk);
   line(R2 + 15, c, DB_.red, 'URLs with errors', D.urlsErr);
   const pct = D.crawled ? Math.round(D.urlsOk / D.crawled * 100) : 0;
@@ -3563,8 +3563,8 @@ function writeDashboard_(D) {
   c = DB_CARDS_[2];
   put(R5, c, 4, 'Score history', { bold: true, size: 12 });
   if (D.history.length) {
-    dput('P1', [['Audit', 'SEO score', 'Health score', 'AI score']].concat(D.history.map(h => [h[0].slice(0, 10), h[1] === '' ? null : h[1], h[2], h[3]]).map(x => x.map(v => v === null ? '' : v))));
-    charts.push(['line', ds.getRange(1, 16, D.history.length + 1, 4), R5 + 1, c, 6]);
+    dput('AF1', [['Audit', 'SEO score', 'Health score', 'AI score']].concat(D.history.map(h => [h[0].slice(0, 10), h[1] === '' ? null : h[1], h[2], h[3]]).map(x => x.map(v => v === null ? '' : v))));
+    charts.push(['line', ds.getRange(1, 32, D.history.length + 1, 4), R5 + 1, c, 6]);
   }
   r = R5 + R5H + 2;
 
@@ -3603,6 +3603,7 @@ function writeDashboard_(D) {
           .setOption('width', 365).setOption('height', 290).setPosition(ch[2], ch[3], ch[4], 4);
       }
       if (!b) return;
+      try { b = b.setHiddenDimensionStrategy(Charts.ChartHiddenDimensionStrategy.SHOW_BOTH); } catch (e) { /* older API */ }
       if (b.setColors && ch[0] !== 'line') b = b.setColors(ch[0] === 'ring' ? [ch[5], DB_.grey] : ch[5]);
       sh.insertChart(b.build());
     } catch (e) { console.log('Chart failed: ' + e.message); }
@@ -3615,7 +3616,7 @@ function dashChartBlobs_() {
   const out = {};
   const sh = ss_().getSheetByName(SH.dashboard);
   if (!sh) return out;
-  const key = { A1: 'seo', D1: 'health', G1: 'ai', J1: 'errors', P1: 'history' };
+  const key = { T1: 'seo', W1: 'health', Z1: 'ai', AC1: 'errors', AF1: 'history' };
   sh.getCharts().forEach(ch => {
     try {
       const a1 = ch.getRanges()[0].getA1Notation().split(':')[0];
@@ -3623,6 +3624,16 @@ function dashChartBlobs_() {
     } catch (e) { /* skip */ }
   });
   return out;
+}
+
+/** Redraws the Dashboard from the last finished audit, without crawling again. */
+function rebuildDashboard() {
+  const D = siteGet_('dash', null);
+  if (!D) { alert_('No finished audit found. Run SEO Audit > 2. Start new audit first.'); return; }
+  writeDashboard_(D);
+  const old = ss_().getSheetByName(SH._dash);
+  if (old) ss_().deleteSheet(old);
+  toast_('Dashboard rebuilt.');
 }
 
 
