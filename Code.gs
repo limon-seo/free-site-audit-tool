@@ -63,6 +63,7 @@ const SETTINGS_DEF = [
   ['checkExternal', 'Check external links', 'Yes', ''],
   ['maxExternal', 'Max external links to check', 300, ''],
   ['maxExtraUrls', 'Max other URLs to status-check', 300, 'Sitemap URLs not crawled, canonical and hreflang targets.'],
+  ['dashCharts', 'Dashboard charts (Image / Google)', 'Image', 'Image = chart pictures from quickchart.io (free; only scores and counts are sent). Google = built-in Google Sheets charts.'],
   ['psiKey', 'PageSpeed Insights API key', '', 'Free key: console.cloud.google.com > enable "PageSpeed Insights API" > Credentials. Leave empty to skip Core Web Vitals.'],
   ['psiPages', 'Pages to test with PageSpeed', 5, 'Homepage + most-linked pages. Each test takes 10-30 s.'],
   ['psiStrategy', 'PageSpeed strategy (mobile / desktop / both)', 'mobile', ''],
@@ -93,7 +94,6 @@ function onOpen() {
     .addItem('Audit status', 'showStatus')
     .addItem('Remove data (start fresh for a new website)', 'removeData')
     .addSeparator()
-    .addItem('Rebuild dashboard (redraw charts)', 'rebuildDashboard')
     .addItem('Inspect URL (URL Details sheet)', 'showUrlDetails')
     .addItem('Test JavaScript renderer on Start URL', 'testRenderer')
     .addSeparator()
@@ -154,6 +154,8 @@ function setupSheets() {
   s.setFrozenRows(1);
   const jsRow = rows.findIndex(r => r[0] === 'JavaScript rendering (Off / Auto / Always)') + 1;
   if (jsRow > 0) s.getRange(jsRow, 2).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['Off', 'Auto', 'Always'], true).build());
+  const cRow = rows.findIndex(r => r[0] === 'Dashboard charts (Image / Google)') + 1;
+  if (cRow > 0) s.getRange(cRow, 2).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['Image', 'Google'], true).build());
   const pRow = rows.findIndex(r => r[0] === 'Render provider (Cloudflare / Browserless / Custom)') + 1;
   const mRow = rows.findIndex(r => r[0] === 'Crawl mode (Website / Sitemap / URL list)') + 1;
   if (mRow > 0) s.getRange(mRow, 2).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['Website', 'Sitemap', 'URL list'], true).build());
@@ -3378,7 +3380,7 @@ function writeDashboard_(D) {
     box(6, c, 11, 4);
     put(6, c, 4, sc[0], { bold: true, size: 12 });
     dput(sc[4], [['Score', sc[1]], ['Remaining', Math.max(0, 100 - sc[1])]]);
-    charts.push(['ring', ds.getRange(sc[4]).offset(0, 0, 2, 2), 7, c + 1, 22, scoreColor_(sc[1])]);
+    charts.push(['ring', ds.getRange(sc[4]).offset(0, 0, 2, 2), 7, c + 1, 22, scoreColor_(sc[1]), { r: 7, c: c, nr: 6, nc: 4, key: ['seo', 'health', 'ai'][i] }]);
     put(13, c, 4, sc[1], { bold: true, size: 30, color: scoreColor_(sc[1]), align: 'center' });
     put(14, c + 1, 2, scoreLabel_(sc[1]) + (sc[2] ? '  ·  ' + sc[2] : ''), { bold: true, color: '#ffffff', bg: scoreColor_(sc[1]), align: 'center' });
     put(15, c, 4, sc[3], { color: DB_.sub, size: 9, align: 'center', wrap: true });
@@ -3411,7 +3413,7 @@ function writeDashboard_(D) {
   c = DB_CARDS_[1];
   put(R2, c, 4, [['Error distribution', DB_.text, true, 12], ['   ' + D.crawled + ' URLs', DB_.sub, false, 10]]);
   dput('AC1', [['URLs without errors', D.urlsOk], ['URLs with errors', D.urlsErr]]);
-  charts.push(['donut', ds.getRange('AC1:AD2'), R2 + 1, c, 10, [DB_.green, DB_.red]]);
+  charts.push(['donut', ds.getRange('AC1:AD2'), R2 + 1, c, 10, [DB_.green, DB_.red], { r: R2 + 1, c: c, nr: 12, nc: 4, key: 'errors' }]);
   line(R2 + 14, c, DB_.green, 'URLs without errors', D.urlsOk);
   line(R2 + 15, c, DB_.red, 'URLs with errors', D.urlsErr);
   const pct = D.crawled ? Math.round(D.urlsOk / D.crawled * 100) : 0;
@@ -3564,7 +3566,7 @@ function writeDashboard_(D) {
   put(R5, c, 4, 'Score history', { bold: true, size: 12 });
   if (D.history.length) {
     dput('AF1', [['Audit', 'SEO score', 'Health score', 'AI score']].concat(D.history.map(h => [h[0].slice(0, 10), h[1] === '' ? null : h[1], h[2], h[3]]).map(x => x.map(v => v === null ? '' : v))));
-    charts.push(['line', ds.getRange(1, 32, D.history.length + 1, 4), R5 + 1, c, 6]);
+    charts.push(['line', ds.getRange(1, 32, D.history.length + 1, 4), R5 + 1, c, 6, null, { r: R5 + 1, c: c, nr: R5H - 2, nc: 4, key: 'history' }]);
   }
   r = R5 + R5H + 2;
 
@@ -3579,7 +3581,21 @@ function writeDashboard_(D) {
   if (sh.getMaxRows() > r + 5) sh.hideRows(r + 5, sh.getMaxRows() - r - 4);
   if (sh.getMaxColumns() > 16) sh.hideColumns(17, sh.getMaxColumns() - 16);
 
-  /* ---- native charts ---- */
+  /* ---- charts: pictures from quickchart.io (default) or native Google charts ---- */
+  const mode = /^goo/i.test(String(readSettingsMap_()['Dashboard charts (Image / Google)'] || 'Image')) ? 'google' : 'image';
+  if (mode === 'image') {
+    const urls = dashChartUrls_(D);
+    charts.forEach(ch => {
+      const p = ch[6];
+      if (!p || !urls[p.key]) return;
+      const rg = sh.getRange(p.r, p.c, p.nr, p.nc);
+      rg.merge();
+      sh.getRange(p.r, p.c).setFormula('=IMAGE("' + urls[p.key] + '", 1)');
+      rg.setHorizontalAlignment('center').setVerticalAlignment('middle');
+    });
+    ss_().setActiveSheet(sh);
+    return;
+  }
   charts.forEach(ch => {
     try {
       let b = null;
@@ -3611,9 +3627,44 @@ function writeDashboard_(D) {
   ss_().setActiveSheet(sh);
 }
 
+/** quickchart.io picture URLs for the dashboard charts. Only scores and counts are sent. */
+function quickChartUrl_(config, w, h) {
+  return 'https://quickchart.io/chart?width=' + w + '&height=' + h + '&backgroundColor=white&devicePixelRatio=2&c=' + encodeURIComponent(JSON.stringify(config));
+}
+
+function dashChartUrls_(D) {
+  const ring = v => quickChartUrl_({
+    type: 'doughnut',
+    data: { datasets: [{ data: [v, Math.max(0, 100 - v)], backgroundColor: [scoreColor_(v), '#e8eaed'], borderWidth: 0 }] },
+    options: { rotation: -3.1416, circumference: 3.1416, cutoutPercentage: 70, legend: { display: false }, tooltips: { enabled: false }, plugins: { datalabels: { display: false } } }
+  }, 320, 170);
+  const out = { seo: ring(D.seo.score), health: ring(D.health), ai: ring(D.ai.score) };
+  out.errors = quickChartUrl_({
+    type: 'doughnut',
+    data: { labels: ['URLs without errors', 'URLs with errors'], datasets: [{ data: [D.urlsOk, D.urlsErr], backgroundColor: [DB_.green, DB_.red], borderWidth: 0 }] },
+    options: { cutoutPercentage: 58, legend: { position: 'bottom', labels: { fontSize: 13 } }, plugins: { datalabels: { color: '#ffffff', font: { weight: 'bold', size: 14 } } } }
+  }, 360, 320);
+  if (D.history && D.history.length) {
+    const ds = (label, idx, color) => ({ label: label, data: D.history.map(h => h[idx] === '' ? null : h[idx]), borderColor: color, backgroundColor: color, fill: false, pointRadius: 4, lineTension: 0.2 });
+    out.history = quickChartUrl_({
+      type: 'line',
+      data: { labels: D.history.map(h => String(h[0]).slice(5, 10)), datasets: [ds('SEO', 1, DB_.blue), ds('Health', 2, DB_.green), ds('AI', 3, DB_.purple)] },
+      options: { legend: { position: 'bottom' }, scales: { yAxes: [{ ticks: { min: 0, max: 100, stepSize: 20 } }] }, plugins: { datalabels: { display: false } } }
+    }, 380, 300);
+  }
+  return out;
+}
+
 /** PNG blobs of the dashboard charts, keyed seo / health / ai / errors / history. */
 function dashChartBlobs_() {
   const out = {};
+  if (!/^goo/i.test(String(readSettingsMap_()['Dashboard charts (Image / Google)'] || 'Image'))) {
+    const D = siteGet_('dash', null);
+    if (!D) return out;
+    const urls = dashChartUrls_(D);
+    Object.keys(urls).forEach(k => { try { const r = UrlFetchApp.fetch(urls[k], { muteHttpExceptions: true }); if (r.getResponseCode() === 200) out[k] = r.getBlob().setName(k + '.png'); } catch (e) { /* skip */ } });
+    return out;
+  }
   const sh = ss_().getSheetByName(SH.dashboard);
   if (!sh) return out;
   const key = { T1: 'seo', W1: 'health', Z1: 'ai', AC1: 'errors', AF1: 'history' };
@@ -3626,15 +3677,6 @@ function dashChartBlobs_() {
   return out;
 }
 
-/** Redraws the Dashboard from the last finished audit, without crawling again. */
-function rebuildDashboard() {
-  const D = siteGet_('dash', null);
-  if (!D) { alert_('No finished audit found. Run SEO Audit > 2. Start new audit first.'); return; }
-  writeDashboard_(D);
-  const old = ss_().getSheetByName(SH._dash);
-  if (old) ss_().deleteSheet(old);
-  toast_('Dashboard rebuilt.');
-}
 
 
 /* =========================================== DASHBOARD REPORT (DOC) === */
